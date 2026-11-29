@@ -1,0 +1,39 @@
+[project]
+name = "paper-retrieval"
+version = "0.1.0"
+description = "Agent-facing paper retrieval (MCP) over a full-text, citation-linked corpus of research papers"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "adapters>=1.3.0",
+    "bm25s>=0.3.16",
+    "huggingface-hub[hf-xet]>=0.36.2",
+    "mcp>=1.2",
+    "numpy>=2.5.4",
+    "openai>=3.49.0",
+    "polars>=1.0",
+    "pyarrow>=17",
+    "pystemmer>=3.1.0",
+    "python-dotenv>=1.0",
+    "pyyaml>=6.0.3",
+    "scikit-learn>=1.5",
+    "scipy>=1.13",
+    "sentence-transformers>=3.3",
+    "torch>=2.5",
+    "transformers>=4.51",
+]
+
+[project.scripts]
+paper-retrieval = "paper_retrieval.cli:main"
+paper-retrieval-server = "paper_retrieval.server:main"
+paper-retrieval-mcp = "paper_retrieval.mcp_adapter:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/paper_retrieval"]
