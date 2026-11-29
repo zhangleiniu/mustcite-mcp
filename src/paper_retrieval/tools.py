@@ -133,7 +133,9 @@ TOOLS = [
         "name": "get_citation_neighbors",
         "description": "In-corpus citation neighbors of a paper: `refs` (papers it cites) or `cited_by` (papers citing it), each "
                        "with P(baseline) of the citation (a classifier of citation intent: baseline / direct comparison / core "
-                       "reference) and the citing sentence. `intent`: `baseline` keeps only edges classified as baseline, `other` the rest.",
+                       "reference) and the citing sentence. Each edge's `intent` is `baseline` or `other`, or `unknown` when the citing "
+                       "paper's text has no marker for it (no citing sentence; P(baseline) is then only a prior). `intent` filter: "
+                       "`baseline` keeps only edges classified as baseline, `other` the rest (including `unknown`).",
         "input_schema": {
             "type": "object",
             "properties": {"paper_id": {"type": "string"},
@@ -156,6 +158,16 @@ TOOL_NAMES = [t["name"] for t in TOOLS]
 
 class ToolError(Exception):
     pass
+
+
+def edge_intent_label(p: float | None, has_context: bool, thr: float | None) -> str | None:
+    """`baseline` / `other` for a citation with an in-text marker; `unknown` without one (its P(baseline) is only the
+    metadata prior, close to the threshold); None without an intent model."""
+    if p is None or thr is None:
+        return None
+    if not has_context:
+        return "unknown"
+    return "baseline" if p >= thr else "other"
 
 
 class Service:
@@ -359,13 +371,6 @@ class Service:
             raise ToolError("this deployment has no citation-intent model; call again without `intent`")
         nb = e.neighbors(pid, direction)
         thr = e.intent_threshold
-        if intent == "baseline":
-            nb = [(d, p) for d, p in nb if p is not None and p >= thr]
-        elif intent == "other":
-            nb = [(d, p) for d, p in nb if p is None or p < thr]
-        nb.sort(key=lambda x: -(x[1] or 0))
-        total = len(nb)
-        nb = nb[: max(1, min(int(k), 500))]
         ctx = e.contexts()
         if direction == "refs":
             c = ctx.filter((ctx["citing_paper_id"] == pid) & ctx["cited_paper_id"].is_in([d for d, _ in nb]))
@@ -373,11 +378,19 @@ class Service:
         else:
             c = ctx.filter((ctx["cited_paper_id"] == pid) & ctx["citing_paper_id"].is_in([d for d, _ in nb]))
             cmap = dict(zip(c["citing_paper_id"].to_list(), zip(c["contexts"].to_list(), c["n_mentions"].to_list())))
+        rows = [(d, p, edge_intent_label(p, d in cmap, thr)) for d, p in nb]
+        if intent == "baseline":
+            rows = [r for r in rows if r[2] == "baseline"]
+        elif intent == "other":
+            rows = [r for r in rows if r[2] != "baseline"]
+        rows.sort(key=lambda x: -(x[1] or 0))
+        total = len(rows)
+        rows = rows[: max(1, min(int(k), 500))]
         results = []
-        for d, p in nb:
+        for d, p, label in rows:
             r = e.record(d)
             cx = cmap.get(d)
-            r |= {"p_baseline": None if p is None else round(p, 3), "intent": None if p is None else ("baseline" if p >= thr else "other"),
+            r |= {"p_baseline": None if p is None else round(p, 3), "intent": label,
                   "mentions": cx[1] if cx else 0, "context": cx[0] if cx else None, "snapshot": e.run_id}
             results.append(r)
         return {"paper": e.record(pid), "direction": direction, "intent": intent, "intent_threshold": thr, "total": total,

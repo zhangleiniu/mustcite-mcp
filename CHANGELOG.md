@@ -3,6 +3,19 @@
 Each release is exported from the authors' working repository. Changes to the MCP tool interface (names,
 parameters, response fields) are listed under "Interface" in every release, since agents and skills depend on it.
 
+## 0.1.1 (2026-11-29)
+
+- `get_citation_neighbors`: a citation the citing paper's text has no in-text marker for (no citing sentence; about
+  17% of edges in a full build) is no longer labelled `baseline`. Its P(baseline) is only the metadata prior, which
+  sits at the model threshold, and the threshold the engine applied was rounded, so all such edges fell on the
+  `baseline` side. The engine now applies the model's unrounded threshold.
+- `relation_type="baseline"` ranking is unchanged: the prior stays the edge's graph weight.
+
+Interface: `get_citation_neighbors` results have a new `intent` value, `unknown` (an edge without an in-text marker;
+`p_baseline` is still given). The `intent="baseline"` filter returns only edges with a citing sentence and
+P(baseline) at or above the threshold; `intent="other"` returns the rest, including `unknown`. `intent_threshold`
+in the response is the model's unrounded threshold.
+
 ## 0.1.0 (2026-11-29)
 
 First public release of mustcite-mcp (the `paper-retrieval` MCP server).

@@ -279,7 +279,10 @@ class Engine:
             intent = pl.read_parquet(ip / "edge_intent.parquet", columns=["citing_paper_id", "cited_paper_id", "p_baseline"])
             self.graph.set_edge_intent(intent)
             self._w = self.graph.wt.T.tocsr()
-            self.intent_threshold = json.loads((ip / "manifest.json").read_text())["metrics"]["threshold"]
+            # the model's own threshold, not the manifest's rounded copy (rounding moved edges across it)
+            mj = ip / "model.json"  # predict_intent keeps a copy of the model next to its predictions
+            self.intent_threshold = float(json.loads(mj.read_text())["threshold"] if mj.exists()
+                                          else json.loads((ip / "manifest.json").read_text())["metrics"]["threshold"])
             self.manifests["intent"] = str(ip)
         else:  # no citation-intent model: relation `baseline` ranks as `any`, neighbors carry no P(baseline)
             log.warning("no citation-intent predictions in %s; relation 'baseline' falls back to 'any'", ip)
