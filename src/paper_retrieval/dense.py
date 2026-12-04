@@ -185,7 +185,14 @@ def embed_with_reuse(model_key: str, ids: list[str], texts: list[str], out: Path
     new = np.load(part / "vectors.npy")
     vecs = np.empty((len(ids), old.shape[1]), dtype=np.float16)
     have = src >= 0
-    vecs[have] = old[src[have]]
+    # Copy reused rows in blocks: old[src[have]] at once materialises a temporary as large as the whole reused
+    # set (~16 GB for 7.7M chunk vectors) on top of `vecs`, which OOM-killed a rebuild next to the live server.
+    block = 500_000
+    for b in range(0, len(ids), block):
+        sl = slice(b, b + block)
+        h = have[sl]
+        if h.any():
+            vecs[sl][h] = old[src[sl][h]]
     vecs[new_idx] = new
     np.save(out / "vectors.npy", vecs)
     pl.DataFrame({"doc_id": ids}).write_parquet(out / "doc_ids.parquet")

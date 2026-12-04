@@ -3,6 +3,20 @@
 Each release is exported from the authors' working repository. Changes to the MCP tool interface (names,
 parameters, response fields) are listed under "Interface" in every release, since agents and skills depend on it.
 
+## 0.1.2 (2026-12-04)
+
+- The corpus description and the `filters.venues` description now follow the build the server is serving:
+  `paper-retrieval-mcp` reads the server's `/health` when it starts and fills in the paper and venue counts and the
+  exact venue codes, so adding papers or venues needs no text edits. Name the corpus with the new setting
+  `PR_CORPUS_NAME`; `PR_CORPUS_DESCRIPTION`, if set, is still used verbatim. `/health` reports `venues`.
+- A rebuild that reuses embeddings from an earlier build copies them in blocks, so it no longer runs out of memory
+  next to a running server.
+- README: resource figures updated; the OpenPapers venue list is no longer counted here.
+
+Interface: tool names, parameters and response fields are unchanged. Description text only: the corpus named in
+`find_papers` and the `filters.venues` codes come from the running build (generic text if the server is not reachable
+when the adapter starts).
+
 ## 0.1.1 (2026-11-29)
 
 - `get_citation_neighbors`: a citation the citing paper's text has no in-text marker for (no citing sentence; about

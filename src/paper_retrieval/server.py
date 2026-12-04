@@ -2,7 +2,7 @@
 
 Endpoints (JSON):
   GET  /health                       snapshot, build, counts, LLM status
-  GET  /tools                        tool definitions (tools.TOOLS)
+  GET  /tools                        tool definitions for the served build (tools.tools_for)
   POST /tool/<name>                  call a tool; body = arguments; header X-PR-Session = caller session id
   POST /admin/reload {"run_id": ...} load another snapshot's build, then swap (old engine serves until then)
 
@@ -93,9 +93,9 @@ def make_handler(state: State):
                 llm = svc.llm
                 self._send(200, svc.engine.info() | {"llm": None if llm is None else {"model": llm.model, "up": llm.available()}})
             elif self.path == "/tools":
-                from .tools import TOOLS
+                from .tools import tools_for
 
-                self._send(200, {"tools": TOOLS})
+                self._send(200, {"tools": tools_for(state.service.engine.info())})
             else:
                 self._send(404, {"error": "not found"})
 

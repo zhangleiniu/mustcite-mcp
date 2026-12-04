@@ -196,6 +196,7 @@ class Engine:
         self.pidx = {p: i for i, p in enumerate(self.pids)}
         self.n = len(self.pids)
         self.venue_arr = np.array(self.papers["venue"].to_list(), dtype=object)
+        self.venues = sorted({v for v in self.venue_arr if v})
         self.year_arr = self.papers["year"].to_numpy()
         self.doc_text = paper_text(self.papers)
         self.rows = self.papers.select("paper_id", "title", "venue", "year", "authors", "url", "openreview_id", "doi").to_dicts()
@@ -358,7 +359,7 @@ class Engine:
 
     def info(self) -> dict:
         return {"gpu_loaded": self.gpu_loaded(), "device": self.device if self.gpu_loaded() else None, "gpu_idle_seconds": self.gpu_idle_seconds, "gpu_loads": self.gpu_loads,
-                "snapshot": self.run_id, "build": self.build, "max_year": self.max_year, "papers": self.n,
+                "snapshot": self.run_id, "build": self.build, "max_year": self.max_year, "papers": self.n, "venues": self.venues,
                 "passages": len(self.chunk_ids), "graph_edges": int(self.graph.a.nnz), "load_seconds": self.load_seconds,
                 "configuration": SERVING["spec"], "original_weight": self.original_weight, "indexes": self.manifests}
 

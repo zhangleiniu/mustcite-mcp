@@ -94,7 +94,7 @@ def diagram(w, h, label, boxes, edges, out, notes=()):
 
 def ecosystem(out):
     boxes = {
-        "openpapers": (20, 40, 180, 90, "OpenPapers", ["collects PDFs and", "metadata, 15 venues"], ""),
+        "openpapers": (20, 40, 180, 90, "OpenPapers", ["collects PDFs and", "metadata per venue"], ""),
         "toolkit": (250, 40, 190, 90, "masterset-toolkit", ["full text, citation", "contexts, paper table"], ""),
         "mcp": (490, 40, 190, 90, "mustcite-mcp", ["indexes, search", "engine, MCP tools"], "accent"),
         "agent": (730, 40, 190, 90, "Coding agent", ["Claude Code, Codex,", "any MCP client"], ""),

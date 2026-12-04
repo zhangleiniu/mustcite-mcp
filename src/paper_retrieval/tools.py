@@ -10,6 +10,7 @@ Interface notes:
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import threading
@@ -23,13 +24,16 @@ from .manifest import utc_now
 
 log = logging.getLogger(__name__)
 
+# The venue list and the corpus size are filled in by tools_for() from what the server serves (/health), so neither is
+# written here and neither needs editing when the corpus grows.
+VENUES_HINT = "Lower-case venue codes as the corpus writes them, e.g. neurips, icml, acl"
 RELATION_ENUM = ["any", "same_problem", "same_method", "baseline", "lineage", "contradicts"]
 FILTERS_SCHEMA = {
     "type": "object",
     "description": "Optional restrictions on the returned papers.",
     "properties": {
         "venues": {"type": "array", "items": {"type": "string"},
-                   "description": "Lower-case venue codes: aaai, acl, aistats, colt, cvpr, eccv, emnlp, iccv, iclr, icml, ijcai, jmlr, naacl, neurips, uai"},
+                   "description": VENUES_HINT},
         "year_min": {"type": "integer"},
         "year_max": {"type": "integer"},
         "exclude_ids": {"type": "array", "items": {"type": "string"}, "description": "paper_ids to leave out (e.g. papers already seen)"},
@@ -41,13 +45,11 @@ FILTERS_SCHEMA = {
     },
 }
 
-_CORPUS = corpus_description()
-
-TOOLS = [
+_TEMPLATE = [
     {
         "name": "find_papers",
         "description": (
-            f"Search {_CORPUS} "
+            "Search {corpus} "
             "for papers matching a research question. Runs the full pipeline: keyword and embedding search over titles, "
             "abstracts and full-text passages, citation-graph expansion, and cross-encoder reranking. This is the main entry "
             "point.\n"
@@ -153,6 +155,24 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {"paper_id": {"type": "string"}}, "required": ["paper_id"]},
     },
 ]
+
+
+def tools_for(info: dict | None = None) -> list[dict]:
+    """The tool definitions for a served build. `info` is the server's /health (or Engine.info()): its `venues` list the
+    exact filter codes, and its size goes into the corpus description (config.corpus_description). Without it: generic
+    text."""
+    corpus = corpus_description(info)
+    venues = (info or {}).get("venues")
+    out = copy.deepcopy(_TEMPLATE)
+    for t in out:
+        t["description"] = t["description"].replace("{corpus}", corpus)
+        f = t["input_schema"]["properties"].get("filters")
+        if f is not None and venues:
+            f["properties"]["venues"]["description"] = "Lower-case venue codes: " + ", ".join(venues)
+    return out
+
+
+TOOLS = tools_for()
 TOOL_NAMES = [t["name"] for t in TOOLS]
 
 

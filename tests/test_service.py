@@ -1,6 +1,6 @@
 from paper_retrieval.engine import Filters, _norm_key, _window, norm_author
 from paper_retrieval.judge import _norm
-from paper_retrieval.tools import TOOLS, _select_profile_passages
+from paper_retrieval.tools import TOOLS, VENUES_HINT, _select_profile_passages, tools_for
 
 
 def test_norm_key_variants_agree():
@@ -40,6 +40,20 @@ def test_tools_have_schemas():
                      "get_citation_neighbors", "get_research_profile"]
     fp = TOOLS[0]
     assert "original_query" in fp["input_schema"]["properties"] and "verbatim" in fp["description"]
+
+
+def test_tools_for_fills_venues_and_size_from_health(monkeypatch):
+    monkeypatch.setenv("PR_CORPUS_DESCRIPTION", "")
+    monkeypatch.setenv("PR_CORPUS_NAME", "the test corpus")
+    fp = tools_for({"papers": 204072, "venues": ["acl", "icml"]})[0]
+    assert fp["description"].startswith("Search the test corpus (about 204k papers from 2 venues, with full text")
+    assert fp["input_schema"]["properties"]["filters"]["properties"]["venues"]["description"] == "Lower-case venue codes: acl, icml"
+    generic = tools_for(None)[0]
+    assert generic["description"].startswith("Search the test corpus (with full text")
+    assert generic["input_schema"]["properties"]["filters"]["properties"]["venues"]["description"] == VENUES_HINT
+    assert TOOLS[0]["input_schema"]["properties"]["filters"]["properties"]["venues"]["description"] == VENUES_HINT
+    monkeypatch.setenv("PR_CORPUS_DESCRIPTION", "a fixed corpus")
+    assert tools_for({"papers": 5, "venues": ["acl"]})[0]["description"].startswith("Search a fixed corpus for papers")
 
 
 def test_profile_passage_selection_order_and_budget():

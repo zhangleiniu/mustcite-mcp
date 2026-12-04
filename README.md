@@ -20,7 +20,7 @@ library search.
 
 | Step | Tool | Output |
 |---|---|---|
-| Collect | [OpenPapers](https://github.com/zhangleiniu/OpenPapers) | PDFs and metadata (official URL, OpenReview id, DOI) for 15 AI/ML venues |
+| Collect | [OpenPapers](https://github.com/zhangleiniu/OpenPapers) | PDFs and metadata (official URL, OpenReview id, DOI) for the AI/ML venues listed in its README |
 | Extract | [masterset-toolkit](https://github.com/NIU-Graph-Intelligence/masterset-toolkit) | GROBID full text, citation contexts, a paper table with references matched to papers in the corpus |
 | Index and serve | mustcite-mcp (this repository) | indexes, a search engine, and the MCP tools |
 | Work with papers | [paperlevelup](https://github.com/zhangleiniu/paperlevelup) (optional) | an agent workflow on top of the tools |
@@ -35,7 +35,7 @@ Ask the agent in plain words; it passes your question to `find_papers` verbatim 
   <img src="docs/chat-find.svg" alt="Example: a question about local citation recommendation returns 20 papers with evidence passages; the agent points out which ones match best" width="760">
 </p>
 
-This is a real call on a corpus of about 185k papers. The service ranks; judging which results fit your intent
+This is a real call on the authors' full corpus. The service ranks; judging which results fit your intent
 stays with the agent and with you. Other requests it handles:
 
 | You ask | Tool |
@@ -72,7 +72,7 @@ papers it cites; a paper → its references). The commands are included (see [Ev
 - Linux, Python 3.12, [uv](https://docs.astral.sh/uv/).
 - An NVIDIA GPU with about 20 GB of free memory, for building the embeddings and for serving. The server loads
   the models on first use and releases the GPU after an idle period.
-- For about 185k papers: about 30 GB of disk for snapshot and indexes, and about 40 GB of RAM for the server.
+- For about 200k papers: about 31 GB of disk for snapshot and indexes, and about 42 GB of RAM for the server.
   Smaller corpora need proportionally less.
 
 ## Setup
@@ -87,7 +87,8 @@ papers it cites; a paper → its references). The commands are included (see [Ev
    - `PR_FULLTEXT_ROOT`: the toolkit's data directory (the parquet's `path` column is relative to it);
    - `PR_METADATA_DIR`: OpenPapers' `metadata/` directory;
    - `PR_SNAPSHOT_RUN_ID`: a name for this corpus version, e.g. `2026-11`;
-   - `PR_CORPUS_DESCRIPTION`: how the tools describe your corpus to agents (optional).
+   - `PR_CORPUS_NAME`: how the tools name your corpus to agents (optional; its size and venues are added from the
+     running server).
 4. **Build**:
    ```
    uv sync

@@ -142,13 +142,31 @@ def load_settings() -> Settings:
     )
 
 
-DEFAULT_CORPUS_DESCRIPTION = "the paper corpus (with full text and an in-corpus citation graph)"
+DEFAULT_CORPUS_NAME = "the paper corpus"
 
 
-def corpus_description() -> str:
-    """How the MCP tools name the corpus to agents (PR_CORPUS_DESCRIPTION), e.g. its size and venues."""
+def _about(n: int) -> str:
+    return str(n) if n < 1000 else f"about {round(n / 1000)}k"
+
+
+def corpus_description(info: dict | None = None) -> str:
+    """How the MCP tools name the corpus to agents.
+
+    PR_CORPUS_DESCRIPTION, when set, is used verbatim. Otherwise: PR_CORPUS_NAME (default "the paper corpus") plus the
+    size of the build being served, taken from the server's /health (`info`: `papers`, `venues`), so the text follows
+    the corpus without editing. Without `info` the size is left out.
+    """
     load_dotenv(_REPO_ROOT / ".env")
-    return os.environ.get("PR_CORPUS_DESCRIPTION", "").strip() or DEFAULT_CORPUS_DESCRIPTION
+    fixed = os.environ.get("PR_CORPUS_DESCRIPTION", "").strip()
+    if fixed:
+        return fixed
+    name = os.environ.get("PR_CORPUS_NAME", "").strip() or DEFAULT_CORPUS_NAME
+    parts = []
+    if info and info.get("papers"):
+        venues = info.get("venues") or []
+        parts.append(f"{_about(int(info['papers']))} papers" + (f" from {len(venues)} venues" if venues else ""))
+    parts.append("with full text and an in-corpus citation graph")
+    return f"{name} ({', '.join(parts)})"
 
 
 def repo_root() -> Path:

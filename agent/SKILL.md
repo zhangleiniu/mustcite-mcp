@@ -1,6 +1,6 @@
 ---
 name: paper-retrieval
-description: Find AI/ML papers in an OpenPapers corpus (papers from AAAI, ACL, AISTATS, COLT, CVPR, ECCV, EMNLP, ICCV, ICLR, ICML, IJCAI, JMLR, NAACL, NeurIPS, UAI, with full text and citation graph) through the paper-retrieval MCP tools. Use when the user asks for papers on a topic, related work for a paper, baselines to compare with, or where a paper discusses something.
+description: Find AI/ML papers in an OpenPapers corpus (papers from major AI/ML conferences and journals such as NeurIPS, ICML, ICLR, ACL, CVPR and AAAI, with full text and citation graph) through the paper-retrieval MCP tools. Use when the user asks for papers on a topic, related work for a paper, baselines to compare with, or where a paper discusses something.
 ---
 
 
@@ -8,7 +8,7 @@ description: Find AI/ML papers in an OpenPapers corpus (papers from AAAI, ACL, A
 
 The `paper-retrieval` MCP server searches a local corpus of AI/ML conference and journal papers. One call already
 runs keyword and embedding search over full text, citation-graph expansion, and reranking, and returns an evidence
-passage for every result. It covers only its 15 venues; papers elsewhere (arXiv-only, other journals, other fields)
+passage for every result. It covers only the venues it indexes (the `venues` filter lists them); papers elsewhere (arXiv-only, other journals, other fields)
 are not in it.
 
 ## Procedure
