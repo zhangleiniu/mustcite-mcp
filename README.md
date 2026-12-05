@@ -72,7 +72,9 @@ papers it cites; a paper → its references). The commands are included (see [Ev
 - Linux, Python 3.12, [uv](https://docs.astral.sh/uv/).
 - An NVIDIA GPU with about 20 GB of free memory, for building the embeddings and for serving. The server loads
   the models on first use and releases the GPU after an idle period.
-- For about 200k papers: about 31 GB of disk for snapshot and indexes, and about 42 GB of RAM for the server.
+- For about 200k papers: about 46 GB of disk for snapshot and indexes, and about 15–18 GB of RAM for the server
+  (passage text and the passage BM25 index are memory-mapped, so a fast disk helps; if the data root is on a hard
+  disk, set `PR_SERVING_ROOT` to a directory on an SSD for a ~29 GB copy of the served files).
   Smaller corpora need proportionally less.
 
 ## Setup
@@ -121,7 +123,10 @@ papers it cites; a paper → its references). The commands are included (see [Ev
    [paperlevelup](https://github.com/zhangleiniu/paperlevelup), which carries the same rules.
 
 When the corpus grows, `paper-retrieval rebuild --run-id <new run>` runs snapshot, passages, and the full build for
-the new run (unchanged papers' vectors are reused) and reloads the running server.
+the new run (unchanged papers' vectors are reused) and reloads the running server. Once the server reports the new
+run, `rebuild` writes `PR_SNAPSHOT_RUN_ID=<new run>` to `.env` and deletes the older runs' `full` builds, which nothing
+reads any more (about 50 GB each for ~200k papers; `eval` builds and each snapshot's paper and edge tables are
+kept). `paper-retrieval prune --dry-run` lists what would go; `rebuild --no-prune` keeps everything.
 
 The repository is named after the corpus it was built for; the Python package, the commands, and the MCP server
 are named `paper-retrieval`.

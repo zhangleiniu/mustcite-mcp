@@ -4,7 +4,8 @@ It runs the evaluated configuration (serving.py) for arbitrary queries, with fil
 the same channels, fusion, reranker and graph code; differences: passage vectors are searched on the CPU in
 bfloat16 (GPU memory holds the encoders and the reranker), and nothing is cached across queries.
 
-Memory (full build): passage vectors ~16 GB RAM (bf16), passage texts ~6 GB RAM; GPU: Qwen3-Embedding-4B +
+Memory (full build): passage vectors ~8.7 GB RAM (int8, quant.py; ~17 GB as bf16); passage ids, sections and texts (passage_store) and the passage
+BM25 index are memory-mapped (page cache, not anonymous memory); GPU: Qwen3-Embedding-4B +
 0.6B + Qwen3-Reranker-4B (fp16) + paper vectors ~19 GB.
 """
 
@@ -18,6 +19,7 @@ import re
 import subprocess
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -184,12 +186,14 @@ class Engine:
         self._last_used = time.time()
         log.info("engine %s/%s loaded in %.0fs", run_id, build, self.load_seconds)
         if gpu_idle_seconds > 0:
-            threading.Thread(target=self._idle_watch, daemon=True).start()
+            # the watcher holds only a weak reference: a thread holding `self` would keep a replaced engine (and its
+            # tens of GB of CPU indexes) alive after /admin/reload
+            threading.Thread(target=_idle_watch, args=(weakref.ref(self),), daemon=True).start()
 
     # ------------------------------------------------------------------ loading
     def _load_papers(self) -> None:
         corp = paper_corpus(self.settings, self.run_id, self.build)
-        meta = pl.read_parquet(self.settings.snapshot_dir(self.run_id) / "papers.parquet",
+        meta = pl.read_parquet(self.settings.served(self.settings.snapshot_dir(self.run_id) / "papers.parquet"),
                                columns=["paper_id", "original_id", "url", "openreview_id", "doi", "fulltext_exists"])
         self.papers = corp.join(meta, on="paper_id", how="left").sort("paper_id")
         self.pids = self.papers["paper_id"].to_list()
@@ -220,25 +224,25 @@ class Engine:
                     self.key_to_pid[_norm_key(k)] = r[0]
 
     def _load_chunks(self) -> None:
-        from .chunks import chunks_dir
+        from .passage_store import PassageStore, build_passage_store
 
-        path = chunks_dir(self.settings, self.run_id, SERVING["chunking"], self.build) / "chunks.parquet"
-        ch = pl.read_parquet(path, columns=["chunk_id", "paper_id", "section", "text"])
-        self.chunk_ids = ch["chunk_id"].to_list()
-        self.chunk_section = ch["section"].to_list()
-        self.chunk_text = ch["text"].to_list()
-        cp = np.array([self.pidx[p] for p in ch["paper_id"].to_list()], dtype=np.int32)
+        sp = self.settings.served(build_passage_store(self.settings, self.run_id, SERVING["chunking"], self.build))
+        _check_build(json.loads((sp / "manifest.json").read_text()), self.build)
+        self.passages = PassageStore(sp)  # ids, sections, texts: memory-mapped, row j = passage j everywhere below
+        pi = self.passages.paper_index(self.pids)
+        assert pi.null_count == 0, "passages of papers missing from the paper table"
+        cp = pi.to_numpy().astype(np.int32)
         assert (np.diff(cp) >= 0).all(), "chunks must be grouped by paper in paper_id order"
         self.chunk_paper = cp
         starts = np.searchsorted(cp, np.arange(self.n), side="left")
         ends = np.searchsorted(cp, np.arange(self.n), side="right")
         self.chunk_range = np.stack([starts, ends], 1)
-        self.chunk_pos = {c: i for i, c in enumerate(self.chunk_ids)}
+        self.manifests = {"passage_text": str(sp)}
 
     def _load_dense(self) -> None:
         from .dense import embedding_dir
 
-        pdir = embedding_dir(self.settings, SERVING["paper_model"], self.run_id, self.build, "papers")
+        pdir = self.settings.served(embedding_dir(self.settings, SERVING["paper_model"], self.run_id, self.build, "papers"))
         pman = json.loads((pdir / "manifest.json").read_text())
         _check_build(pman, self.build)
         ids = pl.read_parquet(pdir / "doc_ids.parquet")["doc_id"].to_list()
@@ -247,32 +251,42 @@ class Engine:
         cdir = embedding_dir(self.settings, SERVING["chunk_model"], self.run_id, self.build, f"chunks-{SERVING['chunking']}")
         cman = json.loads((cdir / "manifest.json").read_text())
         _check_build(cman, self.build)
-        cids = pl.read_parquet(cdir / "doc_ids.parquet")["doc_id"].to_list()
-        assert cids == self.chunk_ids, "passage embeddings are not aligned with chunks.parquet"
+        self.passages.check_ids(cdir / "doc_ids.parquet", "doc_id")  # passage embeddings aligned with the store
+        self.manifests |= {"paper_embeddings": str(pdir), "passage_embeddings": str(cdir)}
+        if SERVING["passage_vectors"] == "int8":
+            from .quant import Int8Vectors, build_int8_vectors
+
+            qdir = self.settings.served(build_int8_vectors(self.settings, SERVING["chunk_model"], self.run_id, self.build,
+                                                           f"chunks-{SERVING['chunking']}"))
+            _check_build(json.loads((qdir / "manifest.json").read_text()), self.build)
+            self.chunk_vecs = Int8Vectors(qdir)
+            assert self.chunk_vecs.shape[0] == len(self.passages)
+            self.manifests["passage_vectors_int8"] = str(qdir)
+            return
         v = np.load(cdir / "vectors.npy", mmap_mode="r")
         self.chunk_vecs = torch.empty((v.shape[0], v.shape[1]), dtype=torch.bfloat16)
         step = 1_000_000
         for i in range(0, v.shape[0], step):
             self.chunk_vecs[i : i + step] = torch.from_numpy(np.ascontiguousarray(v[i : i + step])).to(torch.bfloat16)
-        self.manifests = {"paper_embeddings": str(pdir), "passage_embeddings": str(cdir)}
 
     def _load_bm25(self) -> None:
         from .bm25 import BM25Index, build_chunk_bm25
 
-        p = build_chunk_bm25(self.settings, self.run_id, self.build, f"chunks-{SERVING['chunking']}")
-        self.bm25_chunks = BM25Index(p)
+        p = self.settings.served(build_chunk_bm25(self.settings, self.run_id, self.build, f"chunks-{SERVING['chunking']}"))
+        # memory-mapped score matrix (page cache, not anonymous memory); rows are mapped to ids by the passage store
+        self.bm25_chunks = BM25Index(p, mmap=True, load_ids=False)
         _check_build(self.bm25_chunks.manifest, self.build)
-        assert list(self.bm25_chunks.doc_ids[:5]) == self.chunk_ids[:5] and len(self.bm25_chunks.doc_ids) == len(self.chunk_ids)
+        self.passages.check_ids(p / "doc_ids.parquet", "paper_id")  # bm25 doc_ids.parquet names its column paper_id
         self.manifests["bm25_chunks"] = str(p)
 
     def _load_graph(self) -> None:
         from .graph import CitationGraph, build_graph
 
-        gp = build_graph(self.settings, self.run_id, self.build)
+        gp = self.settings.served(build_graph(self.settings, self.run_id, self.build))
         self.graph = CitationGraph(gp)
         _check_build(self.graph.manifest, self.build)
         assert self.graph.ids == self.pids, "graph ids are not aligned with the paper table"
-        ip = index_dir(self.settings, "citation-intent", self.run_id, self.build)
+        ip = self.settings.served(index_dir(self.settings, "citation-intent", self.run_id, self.build))
         self.intent_path = ip  # contexts.parquet (citing sentences) is always built; the intent model is optional
         self._contexts = None
         self.manifests["graph"] = str(gp)
@@ -351,16 +365,14 @@ class Engine:
             self._drop_gpu()
             log.info("GPU released after %.0fs idle", time.time() - self._last_used)
 
-    def _idle_watch(self) -> None:
-        while True:
-            time.sleep(30)
-            if self.gpu_loaded() and time.time() - self._last_used > self.gpu_idle_seconds:
-                self.release_gpu()
+    def idle_check(self) -> None:
+        if self.gpu_loaded() and time.time() - self._last_used > self.gpu_idle_seconds:
+            self.release_gpu()
 
     def info(self) -> dict:
         return {"gpu_loaded": self.gpu_loaded(), "device": self.device if self.gpu_loaded() else None, "gpu_idle_seconds": self.gpu_idle_seconds, "gpu_loads": self.gpu_loads,
                 "snapshot": self.run_id, "build": self.build, "max_year": self.max_year, "papers": self.n, "venues": self.venues,
-                "passages": len(self.chunk_ids), "graph_edges": int(self.graph.a.nnz), "load_seconds": self.load_seconds,
+                "passages": len(self.passages), "graph_edges": int(self.graph.a.nnz), "load_seconds": self.load_seconds,
                 "configuration": SERVING["spec"], "original_weight": self.original_weight, "indexes": self.manifests}
 
     # ------------------------------------------------------------------ helpers
@@ -423,25 +435,34 @@ class Engine:
         return out
 
     def _chunk_scores(self, q: np.ndarray, mask: np.ndarray | None) -> torch.Tensor:
-        s = (self.chunk_vecs @ torch.from_numpy(q.astype(np.float32)).to(torch.bfloat16).T).float().T  # (nq, nchunks)
+        if isinstance(self.chunk_vecs, torch.Tensor):  # bf16
+            s = (self.chunk_vecs @ torch.from_numpy(q.astype(np.float32)).to(torch.bfloat16).T).float().T  # (nq, nchunks)
+        else:  # int8
+            s = self.chunk_vecs.scores(q)
         if mask is not None:
             s[:, torch.from_numpy(~mask[self.chunk_paper])] = -1e4
         return s
 
-    def _dense_chunks(self, q: np.ndarray, mask: np.ndarray | None, depth: int) -> list[list[tuple[str, float]]]:
+    def _dense_chunk_rows(self, q: np.ndarray, mask: np.ndarray | None, depth: int) -> list[list[tuple[int, float]]]:
         s = self._chunk_scores(q, mask)
         ts, ti = torch.topk(s, min(depth, s.shape[1]), dim=1)
-        return [[(self.chunk_ids[i], float(x)) for i, x in zip(ri, rs) if x > -1e3] for ri, rs in zip(ti.numpy(), ts.numpy())]
+        return [[(int(i), float(x)) for i, x in zip(ri, rs) if x > -1e3] for ri, rs in zip(ti.numpy(), ts.numpy())]
+
+    def _bm25_chunk_rows(self, queries: list[str], mask: np.ndarray | None, depth: int) -> list[list[tuple[int, float]]]:
+        if mask is None:
+            return self.bm25_chunks.search_rows(queries, k=depth)
+        wm = mask[self.chunk_paper].astype(np.float32)
+        return self.bm25_chunks.search_rows(queries, k=min(depth, int(wm.sum()) or 1), weight_mask=wm)
+
+    def _with_ids(self, runs: list[list[tuple[int, float]]]) -> list[list[tuple[str, float]]]:
+        """Passage rows -> passage ids (one Arrow take per query)."""
+        return [list(zip(self.passages.ids([j for j, _ in r]), [s for _, s in r])) for r in runs]
+
+    def _dense_chunks(self, q: np.ndarray, mask: np.ndarray | None, depth: int) -> list[list[tuple[str, float]]]:
+        return self._with_ids(self._dense_chunk_rows(q, mask, depth))
 
     def _bm25_chunks(self, queries: list[str], mask: np.ndarray | None, depth: int) -> list[list[tuple[str, float]]]:
-        if mask is None:
-            return self.bm25_chunks.search(queries, k=depth)
-        from .bm25 import tokenize
-
-        wm = mask[self.chunk_paper].astype(np.float32)
-        docs, scores = self.bm25_chunks.retriever.retrieve(tokenize(queries), k=min(depth, int(wm.sum()) or 1), weight_mask=wm,
-                                                           n_threads=16, show_progress=False)
-        return [[(self.bm25_chunks.doc_ids[d], float(s)) for d, s in zip(rd, rs) if s > 0] for rd, rs in zip(docs, scores)]
+        return self._with_ids(self._bm25_chunk_rows(queries, mask, depth))
 
     def text_fusion(self, queries: list[str], kind: str, mask: np.ndarray | None) -> tuple[list, dict]:
         """F before reranking: RRF(dense papers x2, BM25 passages sum3, dense passages max) per query."""
@@ -566,10 +587,14 @@ class Engine:
             if b <= a:
                 out[p] = [{"paper_id": p, "section": "Abstract", "passage_id": None, "text": self.abstracts[i][:1200], "score": None}]
                 continue
-            s = (self.chunk_vecs[a:b] @ q).float().numpy()
+            if isinstance(self.chunk_vecs, torch.Tensor):
+                s = (self.chunk_vecs[a:b] @ q).float().numpy()
+            else:
+                s = self.chunk_vecs.scores(qvec[:1], slice(a, b))[0].numpy()
             top = np.argsort(-s)[:per_paper]
-            out[p] = [{"paper_id": p, "section": self.chunk_section[a + j] or None, "passage_id": self.chunk_ids[a + j],
-                       "text": self.chunk_text[a + j], "score": round(float(s[j]), 4)} for j in top]
+            ps = self.passages
+            out[p] = [{"paper_id": p, "section": ps.section(a + j) or None, "passage_id": ps.id(a + j),
+                       "text": ps.text(a + j), "score": round(float(s[j]), 4)} for j in top]
         return out
 
     def search_passages(self, query: str, paper_ids: list[str] | None = None, k: int = 20) -> list[dict]:
@@ -585,16 +610,18 @@ class Engine:
                 return []
         with self.lock:
             qc = self.encode([query], "search", "chunk")
-            dc = self._dense_chunks(qc, mask, 500)
-            bc = self._bm25_chunks([query], mask, 500)
+            dc_rows = self._dense_chunk_rows(qc, mask, 500)
+            bc_rows = self._bm25_chunk_rows([query], mask, 500)
+        dc, bc = self._with_ids(dc_rows), self._with_ids(bc_rows)
         fused = rrf([dc, bc], [1.0, 1.0], k=SERVING["rrf_k"], depth=k)[0]
         dr = {c: r + 1 for r, (c, _) in enumerate(dc[0])}
         br = {c: r + 1 for r, (c, _) in enumerate(bc[0])}
+        row = {c: j for run, rows in ((dc[0], dc_rows[0]), (bc[0], bc_rows[0])) for (c, _), (j, _) in zip(run, rows)}
         out = []
         for c, s in fused:
-            j = self.chunk_pos[c]
-            out.append({"paper_id": self.pids[self.chunk_paper[j]], "passage_id": c, "section": self.chunk_section[j] or None,
-                        "text": self.chunk_text[j], "score": round(s, 5), "ranks": {"dense": dr.get(c), "bm25": br.get(c)}})
+            j = row[c]
+            out.append({"paper_id": self.pids[self.chunk_paper[j]], "passage_id": c, "section": self.passages.section(j) or None,
+                        "text": self.passages.text(j), "score": round(s, 5), "ranks": {"dense": dr.get(c), "bm25": br.get(c)}})
         return out
 
     def exact_search(self, term: str, paper_ids: list[str] | None = None, k: int = 50) -> tuple[list[dict], dict]:
@@ -613,8 +640,7 @@ class Engine:
             pids_scan = [p for p in paper_ids if p in self.pidx]
         else:
             with self.lock:
-                res = self.bm25_chunks.search([term], k=20_000)[0]
-            cand = [self.chunk_pos[c] for c, _ in res]
+                cand = [j for j, _ in self.bm25_chunks.search_rows([term], k=20_000)[0]]
             scanned = f"top {len(cand)} BM25 passages"
             pids_scan = None
         for p in (pids_scan if pids_scan is not None else self.pids):
@@ -625,10 +651,11 @@ class Engine:
                     hits.append({"paper_id": p, "where": field_name, "passage_id": None, "section": None,
                                  "text": _window(txt, m.start(), m.end())})
         for j in cand:
-            m = pat.search(self.chunk_text[j])
+            txt = self.passages.text(j)
+            m = pat.search(txt)
             if m:
-                hits.append({"paper_id": self.pids[self.chunk_paper[j]], "where": "passage", "passage_id": self.chunk_ids[j],
-                             "section": self.chunk_section[j] or None, "text": _window(self.chunk_text[j], m.start(), m.end())})
+                hits.append({"paper_id": self.pids[self.chunk_paper[j]], "where": "passage", "passage_id": self.passages.id(j),
+                             "section": self.passages.section(j) or None, "text": _window(txt, m.start(), m.end())})
         n_papers = len({h["paper_id"] for h in hits})
         # papers with a title / abstract match first, then by number of matching passages
         score: dict[str, float] = {}
@@ -645,7 +672,7 @@ class Engine:
         return r
 
     def fulltext(self, pid: str) -> pl.DataFrame:
-        return (pl.scan_parquet(fulltext_path(self.settings, self.run_id))
+        return (pl.scan_parquet(self.settings.served(fulltext_path(self.settings, self.run_id)))
                 .filter(pl.col("paper_id") == pid).collect())
 
     def contexts(self) -> pl.DataFrame:
@@ -668,6 +695,17 @@ class Engine:
         row = w.getrow(i)
         p = dict(zip(row.indices.tolist(), row.data.tolist()))
         return [(self.pids[j], p.get(int(j))) for j in js]
+
+
+def _idle_watch(ref: "weakref.ReferenceType[Engine]", period: float = 30) -> None:
+    """Release the engine's GPU models when idle; ends when the engine has been garbage-collected."""
+    while True:
+        time.sleep(period)
+        eng = ref()
+        if eng is None:
+            return
+        eng.idle_check()
+        del eng
 
 
 def _check_build(manifest: dict, build: str) -> None:

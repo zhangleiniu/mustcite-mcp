@@ -7,7 +7,7 @@ import json
 import logging
 import sys
 
-from .config import load_settings
+from .config import load_settings, set_env_value
 from .extensions import hook
 
 
@@ -107,7 +107,7 @@ def _cmd_embed(args: argparse.Namespace) -> int:
     return 0
 
 
-BUILD_STEPS = ("chunks", "fulltext", "bm25-paper", "bm25-chunks", "graph", "intent", "emb-papers", "emb-chunks")
+BUILD_STEPS = ("chunks", "passage-text", "fulltext", "bm25-paper", "bm25-chunks", "graph", "intent", "emb-papers", "emb-chunks", "emb-chunks-int8")
 
 
 def build_indexes(settings, run_id: str, build: str, steps: list[str], force: bool = False, worker: int = 0,
@@ -123,6 +123,10 @@ def build_indexes(settings, run_id: str, build: str, steps: list[str], force: bo
             from .chunks import build_chunks
 
             out[step] = str(build_chunks(settings, run_id, SERVING["chunking"], build, force=force))
+        elif step == "passage-text":
+            from .passage_store import build_passage_store
+
+            out[step] = str(build_passage_store(settings, run_id, SERVING["chunking"], build, force=force))
         elif step == "fulltext":
             from .engine import build_fulltext
 
@@ -161,6 +165,10 @@ def build_indexes(settings, run_id: str, build: str, steps: list[str], force: bo
             r = embed_chunks(settings, run_id, build, SERVING["chunk_model"], SERVING["chunking"], force=force,
                              worker=worker, n_workers=n_workers)
             out[step] = str(r) if r else "this worker's shards done; another worker assembles"
+        elif step == "emb-chunks-int8":
+            from .quant import build_int8_vectors
+
+            out[step] = str(build_int8_vectors(settings, SERVING["chunk_model"], run_id, build, f"chunks-{SERVING['chunking']}", force=force))
     return out
 
 
@@ -173,7 +181,8 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
 
 def _cmd_rebuild(args: argparse.Namespace) -> int:
-    """New corpus run -> snapshot -> passages -> full build -> deployment extras -> server reload."""
+    """New corpus run -> snapshot -> passages -> full build -> deployment extras -> server reload -> PR_SNAPSHOT_RUN_ID in
+    .env -> prune older full builds."""
     import os
     import urllib.request
 
@@ -185,30 +194,73 @@ def _cmd_rebuild(args: argparse.Namespace) -> int:
     log = logging.getLogger("rebuild")
     snap = settings.snapshot_dir(run_id)
     if (snap / "manifest.json").exists():
-        log.info("1/4 snapshot %s exists, skipped", run_id)
+        log.info("1/5 snapshot %s exists, skipped", run_id)
     else:
-        log.info("1/4 snapshot %s", run_id)
+        log.info("1/5 snapshot %s", run_id)
         build_snapshot(settings, run_id)
     if (snap / "passages_manifest.json").exists():
-        log.info("2/4 passages exist, skipped")
+        log.info("2/5 passages exist, skipped")
     else:
-        log.info("2/4 passages")
+        log.info("2/5 passages")
         build_passages(settings, run_id, workers=args.workers)
-    log.info("3/4 full build (resumable; unchanged papers' and passages' vectors are copied from the previous build)")
+    log.info("3/5 full build (resumable; unchanged papers' and passages' vectors are copied from the previous build)")
     res = build_indexes(settings, run_id, "full", list(BUILD_STEPS), worker=0, n_workers=1)
     print(json.dumps(res, indent=2))
     after = hook("after_full_build")
     if after is not None:
         after(settings, run_id)
+    if settings.serving_root is not None:
+        from .serving_copy import copy_serving
+
+        log.info("serving copy on %s (the reload reads it)", settings.serving_root)
+        copy_serving(settings, run_id, "full")
     if args.no_reload:
         return 0
     port = args.port or int(os.environ.get("PR_SERVER_PORT", "8790"))
-    log.info("4/4 server reload on 127.0.0.1:%d", port)
+    log.info("4/5 server reload on 127.0.0.1:%d", port)
     req = urllib.request.Request(f"http://127.0.0.1:{port}/admin/reload", data=json.dumps({"run_id": run_id}).encode(), method="POST",
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=3600) as r:
         print(r.read().decode())
-    print(f"set PR_SNAPSHOT_RUN_ID={run_id} in .env so a restarted server loads the same snapshot")
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=60) as r:
+        serving = json.loads(r.read().decode()).get("snapshot")
+    if serving != run_id:
+        log.error("the server reports snapshot %s after the reload, not %s: .env and older builds left as they are", serving, run_id)
+        return 1
+    env = set_env_value("PR_SNAPSHOT_RUN_ID", run_id)
+    log.info("PR_SNAPSHOT_RUN_ID=%s written to %s, so a restarted server loads the same snapshot", run_id, env)
+    if args.no_prune:
+        log.info("older full builds kept (--no-prune); remove them later with `paper-retrieval prune`")
+        return 0
+    from .prune import prune
+
+    log.info("5/5 remove superseded full builds")
+    print(json.dumps(prune(settings, run_id), indent=2))
+    return 0
+
+
+def _cmd_serving_copy(args: argparse.Namespace) -> int:
+    from .serving_copy import copy_serving
+
+    settings = load_settings()
+    run_id = args.run_id or settings.snapshot_run_id
+    print(copy_serving(settings, run_id, args.build, force=args.force))
+    return 0
+
+
+def _cmd_prune(args: argparse.Namespace) -> int:
+    from .prune import prune
+
+    settings = load_settings()
+    keep = args.keep or settings.snapshot_run_id
+    if not keep:
+        print("error: give --keep or set PR_SNAPSHOT_RUN_ID", file=sys.stderr)
+        return 2
+    if not args.dry_run and keep != settings.snapshot_run_id:
+        print(f"error: --keep {keep} differs from PR_SNAPSHOT_RUN_ID={settings.snapshot_run_id}; a restarted server "
+              "would load a removed build", file=sys.stderr)
+        return 2
+    print(json.dumps(prune(settings, keep, dry_run=args.dry_run), indent=2))
     return 0
 
 
@@ -272,12 +324,24 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--force", action="store_true")
     p.set_defaults(func=_cmd_build)
 
-    p = sub.add_parser("rebuild", help="new corpus run: snapshot -> passages -> full build -> server reload")
+    p = sub.add_parser("rebuild", help="new corpus run: snapshot -> passages -> full build -> server reload -> prune")
     p.add_argument("--run-id", required=True)
     p.add_argument("--workers", type=int, default=16, help="passage parser processes")
     p.add_argument("--port", type=int)
-    p.add_argument("--no-reload", action="store_true")
+    p.add_argument("--no-reload", action="store_true", help="stop after the full build (nothing is pruned)")
+    p.add_argument("--no-prune", action="store_true", help="keep older full builds after the reload")
     p.set_defaults(func=_cmd_rebuild)
+
+    p = sub.add_parser("serving-copy", help="copy the served build's files to PR_SERVING_ROOT (a fast disk)")
+    p.add_argument("--run-id", help="default: PR_SNAPSHOT_RUN_ID")
+    p.add_argument("--build", default="full", choices=["eval", "full"])
+    p.add_argument("--force", action="store_true", help="copy again over existing copies")
+    p.set_defaults(func=_cmd_serving_copy)
+
+    p = sub.add_parser("prune", help="remove full builds older than the served snapshot (eval builds stay)")
+    p.add_argument("--keep", help="the snapshot to keep (default and required value: PR_SNAPSHOT_RUN_ID)")
+    p.add_argument("--dry-run", action="store_true", help="list what would be removed")
+    p.set_defaults(func=_cmd_prune)
 
 
     extend = hook("extend_parser")

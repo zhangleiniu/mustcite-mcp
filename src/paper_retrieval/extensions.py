@@ -8,6 +8,7 @@ A deployment may add a module `paper_retrieval.lab` with any of these attributes
 - `train_intent(settings, run_id, build, force)`: train a citation-intent model when a build has none
   (see intent.py; without it, the `intent` build step needs `PR_INTENT_MODEL`);
 - `after_full_build(settings, run_id)`: run in `rebuild` after the full build, before the server reload;
+- `prune_paths(settings, keep_run_id)`: extra paths for `prune` to remove (prune.py);
 - `toolsets()`: extra MCP tool sets for `paper-retrieval-mcp --toolset <name>`, as {name: tool definitions}.
 
 The public distribution has no such module; nothing in core depends on one.

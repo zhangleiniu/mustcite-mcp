@@ -3,6 +3,27 @@
 Each release is exported from the authors' working repository. Changes to the MCP tool interface (names,
 parameters, response fields) are listed under "Interface" in every release, since agents and skills depend on it.
 
+## 0.1.3 (2026-12-05)
+
+- Server memory: passage texts and the passage BM25 index are memory-mapped, and passage vectors are searched as int8
+  (rankings on the authors' development queries change by at most ±0.001). For ~200k papers the server's own memory
+  drops from about 42 GB to about 15–18 GB; the mapped files live in the page cache, so a fast disk helps, and the first
+  queries after a start are slower (2–4 s) while that cache warms up.
+- Builds from 0.1.2 still load: the first start builds the new passage file and int8 vectors next to the build
+  (for ~200k papers: about 2.5 minutes and about 15 GB of disk).
+- Reloading after a rebuild no longer leaks memory: the server used to keep every engine it had ever loaded.
+- `rebuild` finishes the switch itself: after the server reports the new run it writes `PR_SNAPSHOT_RUN_ID` to `.env`
+  and deletes superseded `full` builds (new command `paper-retrieval prune [--dry-run]`; `rebuild --no-prune` skips
+  it; `--no-reload` touches neither). Each prune records what it removed in `runs/<timestamp>-prune/manifest.json`.
+- Optional serving copy for a data root on a hard disk: set `PR_SERVING_ROOT` to a directory on an SSD/NVMe and the
+  server reads the files it needs per query (and at start) from copies there (~29 GB for ~200k papers); everything
+  else stays in `PR_DATA_ROOT`. `rebuild` makes the copy before the reload, `paper-retrieval serving-copy` makes it by
+  hand, `prune` removes copies of older runs. Without a copy the server reads `PR_DATA_ROOT` as before. On the
+  authors' machine (data root on a hard disk) cold per-query disk reads fell from 0.52 s to 0.06 s (median), with
+  identical answers. `/health` lists the index paths the server loaded under `indexes`.
+
+Interface: tool names, parameters and response fields are unchanged.
+
 ## 0.1.2 (2026-12-04)
 
 - The corpus description and the `filters.venues` description now follow the build the server is serving:

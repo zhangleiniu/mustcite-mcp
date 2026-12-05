@@ -14,6 +14,8 @@ SERVING = {
     "chunking": "para",
     "paper_model": "qwen3-emb-4b",
     "chunk_model": "qwen3-emb-0.6b",
+    # passage vectors as searched by the engine: "int8" (quant.py) or "bf16"
+    "passage_vectors": "int8",
     "reranker": "qwen3-rr-4b",
     # text fusion F: (channel, weight); chunk channels aggregate passages to papers
     "text_channels": [("dense-papers", 2.0), ("bm25-chunks-sum3", 1.0), ("dense-chunks-max", 1.0)],

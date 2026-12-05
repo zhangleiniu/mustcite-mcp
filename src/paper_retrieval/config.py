@@ -86,6 +86,8 @@ class Settings:
     corpus: CorpusInputs = field(default_factory=CorpusInputs)
     pipeline_root: Path | None = None  # optional: a pipeline root (pipeline_layout); its paths fill `corpus`
     intent_model_dir: Path | None = None  # a trained citation-intent model (intent.IntentModel) used for every build
+    # optional: a fast disk holding copies of the served build's files (serving_copy.py); same layout as data_root
+    serving_root: Path | None = None
 
     # Derived locations inside a pipeline root (read-only; used by deployment extensions).
     def _pipeline(self) -> Path:
@@ -120,6 +122,18 @@ class Settings:
     def runs_dir(self) -> Path:
         return self.data_root / "runs"
 
+    def served(self, path: Path) -> Path:
+        """Where the server reads `path` (a file or directory under data_root): its copy under serving_root when that
+        copy exists (copies appear only complete: serving_copy.py renames them into place), else `path` itself."""
+        if self.serving_root is None:
+            return path
+        try:
+            rel = path.relative_to(self.data_root)
+        except ValueError:
+            return path
+        copy = self.serving_root / rel
+        return copy if copy.exists() else path
+
 
 def load_settings() -> Settings:
     load_dotenv(_REPO_ROOT / ".env")
@@ -139,6 +153,7 @@ def load_settings() -> Settings:
         corpus=corpus,
         pipeline_root=pipeline_root,
         intent_model_dir=_env_path("PR_INTENT_MODEL"),
+        serving_root=_env_path("PR_SERVING_ROOT"),
     )
 
 
@@ -171,3 +186,26 @@ def corpus_description(info: dict | None = None) -> str:
 
 def repo_root() -> Path:
     return _REPO_ROOT
+
+
+def set_env_value(name: str, value: str, env: Path | None = None) -> Path:
+    """Set `name=value` in the repository's .env (replacing an existing line, else appending); returns the file."""
+    env = env or _REPO_ROOT / ".env"
+    lines = env.read_text().splitlines() if env.exists() else []
+    out, done = [], False
+    for line in lines:
+        if line.split("=", 1)[0].strip() == name:
+            if not done:
+                out.append(f"{name}={value}")
+            done = True
+        else:
+            out.append(line)
+    if not done:
+        out.append(f"{name}={value}")
+    tmp = env.with_name(env.name + ".tmp")
+    tmp.write_text("\n".join(out) + "\n")
+    if env.exists():
+        tmp.chmod(env.stat().st_mode & 0o777)
+    tmp.replace(env)
+    os.environ[name] = value
+    return env

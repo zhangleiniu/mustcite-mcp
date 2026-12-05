@@ -52,7 +52,7 @@ class State:
             # the engine lock meanwhile (the service is unavailable for the ~3 minutes of loading).
             with old.engine.lock:
                 old.engine.paper_vecs = old.engine.chunk_vecs = None
-                old.engine.chunk_text = old.engine.chunk_ids = None
+                old.engine.passages = old.engine.bm25_chunks = None
                 old.engine.enc_paper = old.engine.enc_chunk = old.engine.reranker = None
                 gc.collect()
                 import torch

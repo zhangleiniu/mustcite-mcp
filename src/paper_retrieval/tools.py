@@ -424,7 +424,7 @@ class Service:
         i = e.pidx[pid]
         a, b = e.chunk_range[i]
         passages = [{"passage_id": None, "section": "Abstract", "text": e.abstracts[i]}] if e.abstracts[i] else []
-        passages += [{"passage_id": e.chunk_ids[j], "section": e.chunk_section[j], "text": e.chunk_text[j]} for j in range(a, b)]
+        passages += [{"passage_id": e.passages.id(j), "section": e.passages.section(j), "text": e.passages.text(j)} for j in range(a, b)]
         sel = _select_profile_passages(passages)
         return {"paper": e.record(pid), "passages": sel, "has_fulltext": bool(b > a),
                 "note": "summarize problem, method, assumptions, findings, limitations from these passages, citing passage_id"}

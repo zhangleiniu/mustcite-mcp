@@ -51,3 +51,20 @@ def test_no_gpu_with_enough_memory(monkeypatch):
         eng_mod.pick_gpu(19000)
     monkeypatch.setattr(eng_mod, "gpu_free_mb", lambda: {0: 23000, 1: 15000})
     assert eng_mod.pick_gpu(19000) == "cuda:0"
+
+
+def test_idle_watcher_does_not_keep_a_replaced_engine_alive(monkeypatch):
+    """/admin/reload drops the old engine; the GPU idle watcher must not hold it (it did, leaking ~35 GB per reload)."""
+    import gc
+    import threading
+    import weakref
+
+    e = _bare_engine(monkeypatch, "cpu")
+    e.gpu_idle_seconds, e._last_used = 900, 0.0
+    ref = weakref.ref(e)
+    t = threading.Thread(target=eng_mod._idle_watch, args=(ref, 0.01), daemon=True)
+    t.start()
+    del e
+    gc.collect()
+    t.join(timeout=2)
+    assert ref() is None and not t.is_alive()

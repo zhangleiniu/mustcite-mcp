@@ -57,19 +57,24 @@ def build_paper_bm25(settings: Settings, run_id: str, build: str, force: bool = 
 class BM25Index:
     """A saved bm25s index whose documents are identified by `doc_ids.parquet`."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, mmap: bool = False, load_ids: bool = True):
+        """mmap: memory-map the score matrix instead of reading it into RAM (same scores; the serving engine).
+        load_ids=False: no doc_ids array; callers map row numbers themselves (search_rows)."""
         self.path = path
         self.manifest = json.loads((path / "manifest.json").read_text())
-        self.retriever = bm25s.BM25.load(str(path / "bm25s"))
-        self.doc_ids = np.array(pl.read_parquet(path / "doc_ids.parquet")[:, 0].to_list(), dtype=object)
+        self.retriever = bm25s.BM25.load(str(path / "bm25s"), mmap=mmap, show_progress=False)
+        self.doc_ids = (np.array(pl.read_parquet(path / "doc_ids.parquet")[:, 0].to_list(), dtype=object)
+                        if load_ids else None)
+
+    def search_rows(self, queries: list[str], k: int = 100, n_threads: int = 16,
+                    weight_mask: np.ndarray | None = None) -> list[list[tuple[int, float]]]:
+        """(row number, score) per query, scores > 0 only."""
+        docs, scores = self.retriever.retrieve(tokenize(queries), k=k, n_threads=n_threads, show_progress=False,
+                                               weight_mask=weight_mask)
+        return [[(int(d), float(s)) for d, s in zip(row_d, row_s) if s > 0] for row_d, row_s in zip(docs, scores)]
 
     def search(self, queries: list[str], k: int = 100, n_threads: int = 16) -> list[list[tuple[str, float]]]:
-        tokens = tokenize(queries)
-        docs, scores = self.retriever.retrieve(tokens, k=k, n_threads=n_threads, show_progress=False)
-        out = []
-        for row_d, row_s in zip(docs, scores):
-            out.append([(self.doc_ids[d], float(s)) for d, s in zip(row_d, row_s) if s > 0])
-        return out
+        return [[(self.doc_ids[d], s) for d, s in row] for row in self.search_rows(queries, k, n_threads)]
 
 
 def build_chunk_bm25(settings: Settings, run_id: str, build: str, unit: str, force: bool = False) -> Path:

@@ -25,12 +25,12 @@ def build_max_year(build: str) -> int | None:
 
 
 def snapshot_papers(settings: Settings, run_id: str, columns: list[str] | None = None) -> pl.DataFrame:
-    return pl.read_parquet(settings.snapshot_dir(run_id) / "papers.parquet", columns=columns)
+    return pl.read_parquet(settings.served(settings.snapshot_dir(run_id) / "papers.parquet"), columns=columns)
 
 
 def tei_abstracts(settings: Settings, run_id: str) -> pl.DataFrame:
     """paper_id -> abstract text joined from TEI abstract units."""
-    path = settings.snapshot_dir(run_id) / "passages.parquet"
+    path = settings.served(settings.snapshot_dir(run_id) / "passages.parquet")
     return (
         pl.scan_parquet(path)
         .filter((pl.col("section_type") == "abstract") & (pl.col("kind") == "paragraph"))

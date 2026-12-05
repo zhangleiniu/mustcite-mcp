@@ -4,6 +4,7 @@ This is the path a user of the public tools takes (config.CorpusInputs without a
 
 import json
 import uuid
+from pathlib import Path
 
 import polars as pl
 
@@ -89,7 +90,7 @@ def test_public_tools_to_indexes(tmp_path, monkeypatch):
     assert set(zip(cited["paper_id"], cited["cited_paper_id"])) == {(ids["p2"], ids["p1"]), (ids["p3"], ids["p2"]),
                                                                     (ids["p3"], ids["p1"])}
 
-    out = build_indexes(settings, RUN, "full", ["chunks", "fulltext", "bm25-paper", "bm25-chunks", "graph", "intent"])
+    out = build_indexes(settings, RUN, "full", ["chunks", "passage-text", "fulltext", "bm25-paper", "bm25-chunks", "graph", "intent"])
     assert out["intent"] == "skipped: no citation-intent model"
     from paper_retrieval.graph import CitationGraph
 
@@ -97,3 +98,19 @@ def test_public_tools_to_indexes(tmp_path, monkeypatch):
     assert g.a.nnz == 3
     idx = BM25Index(build_chunk_bm25(settings, RUN, "full", "chunks-para"))
     assert idx.doc_ids is not None and len(idx.doc_ids) > 0
+
+    # the engine's passage store: same rows as chunks.parquet, and memory-mapped BM25 gives the same rows and scores
+    from paper_retrieval.chunks import chunks_dir
+    from paper_retrieval.passage_store import PassageStore
+
+    store = PassageStore(Path(out["passage-text"]))
+    ch = pl.read_parquet(chunks_dir(settings, RUN, "para", "full") / "chunks.parquet")
+    assert len(store) == ch.height
+    assert [store.id(j) for j in range(ch.height)] == ch["chunk_id"].to_list() == store.ids(list(range(ch.height)))
+    assert [store.text(j) for j in range(ch.height)] == ch["text"].to_list()
+    assert [store.section(j) for j in range(ch.height)] == ch["section"].to_list()
+    store.check_ids(idx.path / "doc_ids.parquet", "paper_id")
+    assert store.paper_index(sorted(ids.values())).null_count == 0
+    mm = BM25Index(idx.path, mmap=True, load_ids=False)
+    q = ["graph neural network", "retrieval"]
+    assert [[(store.id(j), s) for j, s in r] for r in mm.search_rows(q, k=3)] == idx.search(q, k=3)
