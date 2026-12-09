@@ -14,10 +14,15 @@ Units are TEI paragraphs, not final retrieval chunks: chunking (paragraphs vs fi
 decided in V1 by evaluation and is derived from these units, so the TEI is parsed only once.
 
 Citation targets. The pipeline's reference targets (`edges.parquet` `ref_target`) are NOT the TEI
-`xml:id`s: masterset-toolkit drops bibliography entries without a title/author or without a year and
-renumbers the rest `b0, b1, ...` (`citation_context_extractor/extractor.py::_filter_null_years`).
-`bibl_renumbering` reproduces that, so each in-text marker `#bN` (TEI id) is mapped to the
-pipeline target and then, through `edges.parquet`, to an in-corpus paper id.
+`xml:id`s: masterset-toolkit drops some bibliography entries and renumbers the rest `b0, b1, ...`.
+Since toolkit d92018a each reference also carries its TEI id (`edges.parquet` `ref_tei_id`), and a
+paper whose edges have it maps each in-text marker `#bN` straight to the in-corpus paper id
+(`target_map = "tei_id"`). Older runs have no TEI id; `bibl_renumbering` reproduces the renumbering
+of toolkit ef44b16 for them (`target_map = "renumbering"`). It must not be used on d92018a output,
+whose filter differs (year-less entries kept, IJCAI stubs merged): markers would point at the wrong
+paper. With `tei_id`, an entry the toolkit kept but did not match is indistinguishable from one it
+dropped, so `n_bibl_kept` and `n_markers_dropped_bibl` are null and `ref_target` is set only for
+in-corpus markers.
 """
 
 from __future__ import annotations
@@ -114,7 +119,8 @@ _SCHEMA_CITATION = pl.Struct(
         "tei_target": pl.Utf8,  # GROBID's link (xml:id), null when GROBID left the marker unlinked
         "resolved_by": pl.Utf8,  # target | stub | number | null (see process_paper)
         "bibl_id": pl.Utf8,  # bibliography entry (xml:id) after stub / number resolution
-        "ref_target": pl.Utf8,  # pipeline target (edges.parquet ref_target) of bibl_id
+        "ref_target": pl.Utf8,  # pipeline target (edges.parquet ref_target) of bibl_id; with
+        # target_map "tei_id" only for in-corpus markers
         "cited_paper_id": pl.Utf8,
     }
 )
@@ -139,15 +145,16 @@ PAPER_SCHEMA = {
     "error": pl.Utf8,
     "n_units": pl.Int32,
     "n_bibl": pl.Int32,
-    "n_bibl_kept": pl.Int32,
+    "n_bibl_kept": pl.Int32,  # null with target_map "tei_id"
     "n_markers": pl.Int32,
     "n_markers_no_target": pl.Int32,
-    "n_markers_dropped_bibl": pl.Int32,
+    "n_markers_dropped_bibl": pl.Int32,  # null with target_map "tei_id"
     "n_markers_in_corpus": pl.Int32,
     "n_markers_in_corpus_by_target": pl.Int32,
     "n_markers_in_corpus_by_stub": pl.Int32,
     "n_markers_in_corpus_by_number": pl.Int32,
     "numeric_fallback": pl.Boolean,
+    "target_map": pl.Utf8,  # tei_id | renumbering | null (Nougat, parse error)
     "n_edges": pl.Int32,
     "n_edges_seen_in_text": pl.Int32,
 }
@@ -618,18 +625,32 @@ def parse_nougat(text: str) -> list[_Unit]:
 
 
 def process_paper(
-    paper_id: str, path: str, source: str, edges: dict[str, str]
+    paper_id: str,
+    path: str,
+    source: str,
+    edges: dict[str, str],
+    edges_by_tei: dict[str, tuple[str, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Parse one paper; `edges` maps pipeline target -> cited paper id for this paper."""
+    """Parse one paper; `edges` maps pipeline target -> cited paper id for this paper,
+    `edges_by_tei` TEI id -> (pipeline target, cited paper id) for its edges that carry one.
+    A non-empty `edges_by_tei` is used instead of `bibl_renumbering` (module docstring)."""
     stats: dict[str, Any] = {k: 0 for k in PAPER_SCHEMA if k.startswith("n_")}
     stats.update(paper_id=paper_id, source=source, status="ok", error=None, n_edges=len(edges))
+    stats["target_map"] = None
     try:
         if source == "grobid":
             root = ET.parse(path).getroot()
             units, _ = parse_tei(root)
             entries = bibl_entries(root)
-            renum, n_bibl = bibl_renumbering(entries)
-            stats["n_bibl"], stats["n_bibl_kept"] = n_bibl, len(renum)
+            if edges_by_tei:
+                renum, n_bibl = {}, len(entries)
+                stats["n_bibl"], stats["n_bibl_kept"] = n_bibl, None
+                stats["n_markers_dropped_bibl"] = None
+                stats["target_map"] = "tei_id"
+            else:
+                renum, n_bibl = bibl_renumbering(entries)
+                stats["n_bibl"], stats["n_bibl_kept"] = n_bibl, len(renum)
+                stats["target_map"] = "renumbering"
         else:
             units = parse_nougat(Path(path).read_text(encoding="utf-8", errors="replace"))
             entries, renum = [], {}
@@ -661,12 +682,15 @@ def process_paper(
                 k = _single_number(u.text[c["start"] : c["end"]])
                 if k is not None and 1 <= k <= len(by_number):
                     tei_t, how = by_number[k - 1], "number"
-            ref_t = renum.get(tei_t) if tei_t else None
-            cited = edges.get(ref_t) if ref_t else None
+            if edges_by_tei:
+                ref_t, cited = edges_by_tei.get(tei_t, (None, None)) if tei_t else (None, None)
+            else:
+                ref_t = renum.get(tei_t) if tei_t else None
+                cited = edges.get(ref_t) if ref_t else None
             stats["n_markers"] += 1
             if c["tei_target"] is None:
                 stats["n_markers_no_target"] += 1
-            elif ref_t is None:
+            elif ref_t is None and not edges_by_tei:
                 stats["n_markers_dropped_bibl"] += 1
             if cited:
                 stats["n_markers_in_corpus"] += 1
@@ -707,12 +731,12 @@ def process_paper(
 
 
 def _process_batch(
-    batch: list[tuple[str, str, str, dict[str, str]]],
+    batch: list[tuple[str, str, str, dict[str, str], dict[str, tuple[str, str]]]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     rows: list[dict[str, Any]] = []
     stats: list[dict[str, Any]] = []
-    for paper_id, path, source, edges in batch:
-        r, s = process_paper(paper_id, path, source, edges)
+    for paper_id, path, source, edges, edges_by_tei in batch:
+        r, s = process_paper(paper_id, path, source, edges, edges_by_tei)
         rows.extend(r)
         stats.append(s)
     return rows, stats
@@ -771,10 +795,20 @@ def build_passages(
         papers = papers.filter(
             pl.concat_str("venue", pl.lit("_"), pl.col("year").cast(pl.Utf8)).is_in(only)
         )
-    edges = pl.read_parquet(snap / "edges.parquet", columns=["citing_paper_id", "ref_target", "cited_paper_id"])
+    edge_cols = ["citing_paper_id", "ref_target", "ref_tei_id", "cited_paper_id"]
+    if "ref_tei_id" not in pl.read_parquet_schema(snap / "edges.parquet"):  # snapshot before toolkit d92018a support
+        edge_cols.remove("ref_tei_id")
+    edges = pl.read_parquet(snap / "edges.parquet", columns=edge_cols)
+    if "ref_tei_id" not in edges.columns:
+        edges = edges.with_columns(ref_tei_id=pl.lit(None, dtype=pl.Utf8))
     edge_map: dict[str, dict[str, str]] = {}
-    for citing, target, cited in edges.iter_rows():
+    tei_map: dict[str, dict[str, tuple[str, str]]] = {}
+    for citing, target, tei_id, cited in edges.select(
+        "citing_paper_id", "ref_target", "ref_tei_id", "cited_paper_id"
+    ).iter_rows():
         edge_map.setdefault(citing, {})[target] = cited
+        if tei_id is not None:
+            tei_map.setdefault(citing, {})[tei_id] = (target, cited)
     del edges
 
     parts_dir = snap / f"_{out_name}_parts"
@@ -793,7 +827,7 @@ def build_passages(
             if limit_per_shard:
                 shard = shard.head(limit_per_shard)
             tasks = [
-                (pid, str(root / p), src, edge_map.get(pid, {}))
+                (pid, str(root / p), src, edge_map.get(pid, {}), tei_map.get(pid, {}))
                 for pid, p, src in shard.select("paper_id", "fulltext_path", "fulltext_source").iter_rows()
             ]
             batches = [tasks[i : i + 64] for i in range(0, len(tasks), 64)]
@@ -890,6 +924,9 @@ def build_passages(
             "papers_in_snapshot": papers.height,
             "paper_status": status,
             "papers_numeric_fallback": int(paper_stats["numeric_fallback"].sum()),
+            "papers_by_target_map": {
+                str(k): v for k, v in paper_stats.group_by("target_map").len().iter_rows()
+            },
             "units_by_kind": by_kind,
             "units_by_section_type": by_type,
             "units_by_n_papers_same_text": dup_bins,

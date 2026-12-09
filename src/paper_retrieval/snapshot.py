@@ -10,7 +10,8 @@ Outputs in `snapshots/<run_id>/`:
 - `papers.parquet`: one row per paper, with `url`, `openreview_id`, `doi`, and the fallback key
   `(venue, year, original_id)`.
 - `edges.parquet`: one row per matched reference (citing -> cited), including self-references and
-  repeated pairs exactly as in the parquet; flags mark both.
+  repeated pairs exactly as in the parquet; flags mark both. `ref_tei_id` is the reference's GROBID
+  `xml:id` (masterset-toolkit `tei_id`, since d92018a), null for Nougat references and older runs.
 - `manifest.json`: input paths, checksums, raw/ consistency checks, counts, coverage per venue.
 """
 
@@ -43,6 +44,7 @@ _REF_DTYPE = pl.List(
     pl.Struct(
         {
             "target": pl.Utf8,
+            "tei_id": pl.Utf8,  # GROBID xml:id; absent (null) before masterset-toolkit d92018a
             "matched_paper_id": pl.Utf8,
             "title": pl.Utf8,
             "title_from_ref": pl.Utf8,
@@ -356,6 +358,7 @@ def build_snapshot(
             "citing_paper_id",
             pl.col("matched_paper_id").alias("cited_paper_id"),
             pl.col("target").alias("ref_target"),
+            pl.col("tei_id").alias("ref_tei_id"),
             pl.col("title_from_ref").alias("ref_title"),
         )
         .with_columns(

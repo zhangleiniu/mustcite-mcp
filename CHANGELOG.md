@@ -3,6 +3,19 @@
 Each release is exported from the authors' working repository. Changes to the MCP tool interface (names,
 parameters, response fields) are listed under "Interface" in every release, since agents and skills depend on it.
 
+## 0.1.4 (2026-12-09)
+
+- Citation markers in passages are resolved through masterset-toolkit's `tei_id` when the corpus has it (toolkit
+  d92018a and later; snapshots keep it as `edges.parquet` `ref_tei_id`). Older corpora fall back to the previous
+  renumbering. Building passages from d92018a output with 0.1.3 links some markers to the wrong cited paper
+  (mostly IJCAI), so rebuild with 0.1.4 if your toolkit is at d92018a or later. `passages_papers` has a new
+  `target_map` column (`tei_id` / `renumbering`).
+- `exact_search` without `paper_ids` is about 7× faster (2.48 → 0.37 s per call on ~200k papers), with identical results.
+- Fixed: a build that reuses every dense vector from the previous build no longer fails.
+- GitHub releases are now created by a workflow when a version tag is pushed.
+
+Interface: tool names, parameters and response fields are unchanged.
+
 ## 0.1.3 (2026-12-05)
 
 - Server memory: passage texts and the passage BM25 index are memory-mapped, and passage vectors are searched as int8

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -174,7 +175,7 @@ def embed_with_reuse(model_key: str, ids: list[str], texts: list[str], out: Path
     new_idx = np.flatnonzero(src < 0)
     log.info("%s: reusing %d of %d vectors from %s; encoding %d", model_key, len(ids) - len(new_idx), len(ids), reuse, len(new_idx))
     part = out / "new"
-    if not (part / "manifest.json").exists():
+    if len(new_idx) and not (part / "manifest.json").exists():
         enc = Encoder(model_key, max_length=params.get("max_length", 512))
         r = embed_texts_resumable(enc, [ids[i] for i in new_idx], [texts[i] for i in new_idx], part, shard_size=shard_size,
                                   params={"name": "new documents only"}, worker=worker, n_workers=n_workers)
@@ -182,7 +183,6 @@ def embed_with_reuse(model_key: str, ids: list[str], texts: list[str], out: Path
             return None
     t0 = time.time()
     old = np.load(reuse / "vectors.npy", mmap_mode="r")
-    new = np.load(part / "vectors.npy")
     vecs = np.empty((len(ids), old.shape[1]), dtype=np.float16)
     have = src >= 0
     # Copy reused rows in blocks: old[src[have]] at once materialises a temporary as large as the whole reused
@@ -193,7 +193,9 @@ def embed_with_reuse(model_key: str, ids: list[str], texts: list[str], out: Path
         h = have[sl]
         if h.any():
             vecs[sl][h] = old[src[sl][h]]
-    vecs[new_idx] = new
+    if len(new_idx):  # every vector reused: nothing was encoded, there is no `new` part
+        vecs[new_idx] = np.load(part / "vectors.npy")
+    out.mkdir(parents=True, exist_ok=True)  # otherwise only made by encoding the `new` part
     np.save(out / "vectors.npy", vecs)
     pl.DataFrame({"doc_id": ids}).write_parquet(out / "doc_ids.parquet")
     write_manifest(out, params | {"model": model_key, "hf": MODELS[model_key]["hf"], "created": utc_now(), "code": code_version(),
@@ -201,9 +203,8 @@ def embed_with_reuse(model_key: str, ids: list[str], texts: list[str], out: Path
                                              "encoded": len(new_idx)},
                                   "reused_from": str(reuse), "reuse_rule": "same doc id and identical text",
                                   "wall_seconds_assemble": round(time.time() - t0, 1)})
-    for f in part.iterdir():
-        f.unlink()
-    part.rmdir()
+    if part.exists():
+        shutil.rmtree(part)
     return out
 
 

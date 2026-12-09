@@ -39,6 +39,16 @@ PAPERS = [  # (original id, title, abstract, year, body paragraphs, references a
 ]
 
 
+def _ref(oid, i, tei_id, cited_id, title):
+    """p3 is shaped like masterset-toolkit d92018a output: a `tei_id`, and a renumbered `target` that differs
+    from it (so only the tei_id route resolves its markers). p1/p2 are older output: no `tei_id`."""
+    ref = {"target": tei_id, "matched_paper_id": cited_id, "title": title, "title_from_ref": title,
+           "venue": "democonf", "year": 2023}
+    if oid == "p3":
+        ref.update(target=f"b{7 + i}", tei_id=tei_id)
+    return ref
+
+
 def _corpus(tmp_path):
     data, meta_root = tmp_path / "toolkit-data", tmp_path / "openpapers" / "metadata"
     ns = uuid.UUID(NS)
@@ -52,8 +62,7 @@ def _corpus(tmp_path):
         rows.append({
             "paper_id": ids[oid], "title": title, "abstract": abstract, "authors": json.dumps(["Ada Lovelace"]),
             "venue": "democonf", "year": year, "bibtex": f"@inproceedings{{{oid}, doi={{10.1234/{oid}}}}}", "path": rel,
-            "references": json.dumps([{"target": b, "matched_paper_id": ids[c], "title": titles[c], "title_from_ref": titles[c],
-                                       "venue": "democonf", "year": 2023} for b, c in refs]),
+            "references": json.dumps([_ref(oid, i, b, ids[c], titles[c]) for i, (b, c) in enumerate(refs)]),
         })
         meta.setdefault(year, []).append({"id": oid, "title": title, "conference": "democonf", "year": year,
                                           "pdf_path": f"papers/democonf/{year}/{oid}.pdf", "url": f"https://example.org/{oid}"})
@@ -84,7 +93,12 @@ def test_public_tools_to_indexes(tmp_path, monkeypatch):
     assert papers["url"].to_list() == [f"https://example.org/{o}" for o in ("p1", "p2", "p3")]
     assert papers["fulltext_exists"].all() and papers["doi"].to_list() == ["10.1234/p1", "10.1234/p2", "10.1234/p3"]
 
+    edges = pl.read_parquet(snap / "edges.parquet")
+    assert sorted(edges.filter(pl.col("ref_tei_id").is_not_null())["ref_tei_id"].to_list()) == ["b0", "b1"]
+
     build_passages(settings, RUN, workers=1)
+    pman = json.loads((snap / "passages_manifest.json").read_text())
+    assert pman["counts"]["papers_by_target_map"] == {"renumbering": 2, "tei_id": 1}
     units = pl.read_parquet(snap / "passages.parquet")
     cited = units.explode("citations").unnest("citations").filter(pl.col("cited_paper_id").is_not_null())
     assert set(zip(cited["paper_id"], cited["cited_paper_id"])) == {(ids["p2"], ids["p1"]), (ids["p3"], ids["p2"]),

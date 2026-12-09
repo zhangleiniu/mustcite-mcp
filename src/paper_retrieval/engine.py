@@ -205,6 +205,9 @@ class Engine:
         self.doc_text = paper_text(self.papers)
         self.rows = self.papers.select("paper_id", "title", "venue", "year", "authors", "url", "openreview_id", "doi").to_dicts()
         self.abstracts = self.papers["abstract"].to_list()
+        # lowercase titles/abstracts for exact_search's substring prefilter (Rust, multithreaded; ~260 MB on full)
+        self._ta_lower = self.papers.select(pl.col("title").fill_null("").str.to_lowercase().alias("t"),
+                                            pl.col("abstract").fill_null("").str.to_lowercase().alias("a"))
         # author index for filters.authors: normalized name -> paper indices; last name -> printed names (suggestions)
         self.author_idx: dict[str, list[int]] = {}
         self.author_names: dict[str, dict[str, int]] = {}
@@ -642,8 +645,11 @@ class Engine:
             with self.lock:
                 cand = [j for j, _ in self.bm25_chunks.search_rows([term], k=20_000)[0]]
             scanned = f"top {len(cand)} BM25 passages"
-            pids_scan = None
-        for p in (pids_scan if pids_scan is not None else self.pids):
+            # a regex match implies a case-insensitive substring match, so only papers passing this filter can match
+            q = term.strip().lower()
+            pids_scan = [self.pids[i] for i in self._ta_lower.with_row_index().filter(
+                pl.col("t").str.contains(q, literal=True) | pl.col("a").str.contains(q, literal=True))["index"].to_list()]
+        for p in pids_scan:
             i = self.pidx[p]
             for field_name, txt in (("title", self.rows[i]["title"]), ("abstract", self.abstracts[i])):
                 m = pat.search(txt or "")

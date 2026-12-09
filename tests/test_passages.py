@@ -98,7 +98,37 @@ def test_process_paper_resolves_in_corpus_citations(tmp_path):
     assert stats["n_markers_no_target"] == 1
     assert stats["n_markers_dropped_bibl"] == 2  # abstract's b1 (no year) and intro's b3
     assert stats["n_edges_seen_in_text"] == 1
+    assert stats["target_map"] == "renumbering"
     assert [r["seq"] for r in rows] == list(range(len(rows)))
+
+
+def test_process_paper_uses_tei_id_when_edges_carry_it(tmp_path):
+    # masterset-toolkit d92018a keeps the year-less b1, so its targets are b0, b1, b2 for TEI b0, b1, b2
+    # (b3 still dropped). ef44b16's renumbering would send TEI b2 to target "b1", i.e. the wrong paper.
+    f = tmp_path / "x.grobid.tei.xml"
+    f.write_text(TEI_DOC, encoding="utf-8")
+    edges = {"b0": "CITED-LORA", "b1": "CITED-NOYEAR", "b2": "CITED-ADAPTERS"}
+    by_tei = {"b0": ("b0", "CITED-LORA"), "b1": ("b1", "CITED-NOYEAR"), "b2": ("b2", "CITED-ADAPTERS")}
+    rows, stats = process_paper("P", str(f), "grobid", edges, by_tei)
+    intro = next(r for r in rows if r["text"].startswith("LoRA"))
+    assert [(c["bibl_id"], c["ref_target"], c["cited_paper_id"]) for c in intro["citations"]] == [
+        ("b0", "b0", "CITED-LORA"),
+        ("b2", "b2", "CITED-ADAPTERS"),
+        ("b3", None, None),
+    ]
+    abstract = rows[0]
+    assert [(c["bibl_id"], c["cited_paper_id"]) for c in abstract["citations"]] == [("b1", "CITED-NOYEAR")]
+    assert stats["target_map"] == "tei_id"
+    assert stats["n_markers_in_corpus"] == 4  # abstract b1, intro b0 + b2, caption b0
+    assert stats["n_bibl"] == 4
+    assert stats["n_bibl_kept"] is None and stats["n_markers_dropped_bibl"] is None
+    assert stats["n_edges_seen_in_text"] == 3
+
+    # the same edges without tei ids fall back to the renumbering, which misroutes b2 on d92018a output
+    rows, stats = process_paper("P", str(f), "grobid", edges, {})
+    intro = next(r for r in rows if r["text"].startswith("LoRA"))
+    assert intro["citations"][1]["cited_paper_id"] == "CITED-NOYEAR"
+    assert stats["target_map"] == "renumbering"
 
 
 def test_process_paper_reports_parse_errors(tmp_path):
@@ -141,6 +171,13 @@ def test_stub_entry_resolves_to_following_full_entry(tmp_path):
         "b0", "stub", "b1", "b1", "CITED",
     )
     assert stats["n_markers_in_corpus_by_stub"] == 1
+
+    # d92018a merges the stub: one entry, target b0, tei_id b1 (the full entry's)
+    rows, stats = process_paper("P", str(f), "grobid", {"b0": "CITED"}, {"b1": ("b0", "CITED")})
+    c = rows[0]["citations"][0]
+    assert (c["tei_target"], c["resolved_by"], c["bibl_id"], c["ref_target"], c["cited_paper_id"]) == (
+        "b0", "stub", "b1", "b0", "CITED",
+    )
 
 
 def _numeric_doc(n_linked_ok: int, wrong: bool = False) -> str:
